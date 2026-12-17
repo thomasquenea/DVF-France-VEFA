@@ -2,7 +2,7 @@ import {NextRequest,NextResponse} from 'next/server';
 import {geocodeAdresse} from '@/lib/geocode';
 import {discoverDepartments} from '@/lib/geography';
 import {fetchDVFRows,type RawDVFRow} from '@/lib/dvf';
-import {processVefaRows,type Req,type Result} from '@/lib/vefa';
+import {processVefaRows,processSalesRows,flagRepeatedLots,type Req,type Result} from '@/lib/vefa';
 const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
 export const maxDuration=300;
 export async function POST(req:NextRequest){
@@ -29,6 +29,34 @@ export async function POST(req:NextRequest){
      acts.push(...processVefaRows(rows,p,geocode));
    }
    if(!loaded)return NextResponse.json({error:'Aucune source DVF chargée. '+avertissements.join(' ')},{status:502});
+   // Identifier tous les programmes via les VEFA avant de chercher les ventes
+   // classiques dans les seules communes concernées, sur les mêmes millésimes.
+   const anchors=[...acts];
+   const jobs:{dept:string;year:number;communes:string[]}[]=[];
+   for(const dept of departements){
+     const communes=[...new Set(anchors.flatMap(a=>[a.code_commune,...(a.addressKeys||[]).map(k=>k.split('|')[0].toUpperCase())]).filter(c=>c.startsWith(dept)))].sort();
+     if(!communes.length)continue;
+     for(let year=Number(p.date_debut.slice(0,4));year<=Number(p.date_fin.slice(0,4));year++){
+       if(!anchors.some(a=>a.code_commune.startsWith(dept)&&a.date<year+'-12-31'))continue;
+       jobs.push({dept,year,communes});
+     }
+   }
+   let ventesLoaded=0;
+   // Deux exports simultanés évitent de saturer la source et la mémoire Vercel.
+   for(let i=0;i<jobs.length;i+=2){
+     const batch=await Promise.all(jobs.slice(i,i+2).map(async job=>{
+       try{
+         const r=await fetchDVFRows(job.dept,job.year,{communes:job.communes,start:p.date_debut>job.year+'-01-01'?p.date_debut:job.year+'-01-01',end:p.date_fin<job.year+'-12-31'?p.date_fin:job.year+'-12-31'});
+         if(r.missing)throw Error('millésime indisponible');
+         ventesLoaded++;
+         return processSalesRows(r.rows,p,geocode,anchors);
+       }catch(e){avertissements.push(`Ventes classiques ${job.year} — ${job.dept} : ${e instanceof Error?e.message:'chargement impossible'}`);return [];}
+     }));
+     acts.push(...batch.flat());
+   }
+   const expected=departements.length*(Number(p.date_fin.slice(0,4))-Number(p.date_debut.slice(0,4))+1);
+   if(loaded<expected||ventesLoaded<jobs.length)avertissements.unshift(`Analyse partielle : VEFA ${loaded}/${expected} sources, ventes classiques ${ventesLoaded}/${jobs.length} sources. Les résultats peuvent sous-estimer le nombre d’actes.`);
+   flagRepeatedLots(acts);
    const result:Result={geocode,params:p,acts:acts.sort((a,b)=>a.date.localeCompare(b.date)),departements,avertissements};
    return NextResponse.json({success:true,result});
  }catch(e){return NextResponse.json({error:e instanceof Error?e.message:'Erreur interne'},{status:500});}

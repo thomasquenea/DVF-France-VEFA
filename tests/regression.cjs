@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const fs=require('fs');
-const {processVefaRows,annotate,programGroups,summarize,VEFA}=require('../.test-build/vefa.js');
+const {processVefaRows,processSalesRows,flagRepeatedLots,commercialisation,segments,annotate,programGroups,summarize,VEFA}=require('../.test-build/vefa.js');
 const {generateExcel}=require('../.test-build/excel.js');
 const ExcelJS=require('exceljs');
 const req={adresse:'Paris',rayon_m:2000,date_debut:'2024-01-01',date_fin:'2026-06-30',scope:'commune',detecter_limitrophes:false,departements_supplementaires:[]};
@@ -34,6 +34,37 @@ const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposit
  assert.equal(wb.getWorksheet('Actes VEFA').rowCount,acts.length+1);
  assert.equal(wb.getWorksheet('Logements retenus').rowCount,5);
  assert.ok(wb.getWorksheet('Synthèse programmes'));assert.ok(wb.getWorksheet('Par programme et année'));
+ const va=processVefaRows([row('anchor',{date_mutation:'2024-06-01',lot1_numero:'10'}),row('anchor2',{date_mutation:'2026-03-01',lot1_numero:'15'})],req,g);
+ const salesRaw=[
+   row('new',{nature_mutation:'Vente',date_mutation:'2025-01-03',lot1_numero:'11',id_parcelle:'75101000AB0009'}),
+   row('repeat',{nature_mutation:'Vente',date_mutation:'2025-01-04',lot1_numero:'10'}),
+   row('repeat2',{nature_mutation:'Vente',date_mutation:'2025-02-04',lot1_numero:'11',id_parcelle:'75101000AB0009'}),
+   row('other',{nature_mutation:'Vente',date_mutation:'2025-01-05',adresse_numero:'13',id_parcelle:'75101000AB9999'}),
+   row('before',{nature_mutation:'Vente',date_mutation:'2024-01-01',lot1_numero:'99'}),
+   row('parking',{nature_mutation:'Vente',date_mutation:'2026-04-04',type_local:'Dépendance'}),
+   row('parcel',{nature_mutation:'Vente',date_mutation:'2026-05-04',adresse_numero:'',adresse_nom_voie:'',lot1_numero:'14'}),
+ ];
+ const linked=processSalesRows(salesRaw,req,g,va);
+ assert.equal(linked.length,4);
+ const combined=[...va,...linked];flagRepeatedLots(combined);
+ const linkedRows=combined.map(a=>annotate(a));
+ const ln=id=>linkedRows.find(a=>a.id.endsWith(':'+id));
+ assert.equal(ln('new').matchMethod,'Adresse exacte');
+ assert.ok(ln('new').alertes.some(s=>s.includes('pendant la période')));
+ assert.equal(ln('parcel').matchMethod,'Parcelle seulement');
+ assert.equal(commercialisation(ln('repeat')),'Revente possible');
+ assert.equal(commercialisation(ln('repeat2')),'Revente possible');
+ assert.equal(commercialisation(ln('new')),'Vente à vérifier');
+ assert.equal(commercialisation(annotate(ln('new'),{dateLivraison:'2025-03-01'})),'Vente avant livraison connue');
+ assert.equal(commercialisation(annotate(ln('new'),{venteNeuve:'confirmee',venteSource:'Acte vendeur promoteur'})),'Vente neuf confirmée');
+ assert.equal(segments(linkedRows).estimation.actes,4);
+ assert.equal(programGroups(linkedRows,'adresse').length,1);
+ assert.equal(programGroups(linkedRows,'parcelle').length,1);
+ const wb2=new ExcelJS.Workbook();await wb2.xlsx.load(await generateExcel({...result,acts:combined},{},'adresse'));
+ assert.equal(wb2.getWorksheet('Tous les actes').rowCount,7);
+ assert.equal(wb2.getWorksheet('Ventes classiques').rowCount,5);
+ assert.equal(wb2.getWorksheet('Actes VEFA').rowCount,3);
+ console.log('Tests ventes classiques OK : adresse, parcelle, dates, lots répétés, prix séparés, Excel.');
  if(process.env.DVF_REAL_CSV){
    const Papa=require('papaparse');
    const {data}=Papa.parse(fs.readFileSync(process.env.DVF_REAL_CSV,'utf8'),{header:true,skipEmptyLines:'greedy'});

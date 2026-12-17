@@ -17,7 +17,7 @@ function draw(L:typeof import('leaflet'),layer:import('leaflet').LayerGroup|null
  if(r.params.scope==='rayon')L.circle([r.geocode.lat,r.geocode.lon],{radius:r.params.rayon_m,color:'#175f62',fillOpacity:.02,dashArray:'6 6'}).addTo(layer);
  L.circleMarker([r.geocode.lat,r.geocode.lon],{radius:7,color:'#183d44',fillColor:'#fff',fillOpacity:1,weight:3}).bindTooltip('Point de recherche').addTo(layer);
  for(const p of groups){const pts=p.acts.filter(t=>t.lat!==null&&t.lon!==null);if(!pts.length)continue;
- const pt=pts[0];const color=p.stats.actesPrixM2?'#15803d':'#d97706';const label=document.createElement('span');label.textContent=p.title+' · '+p.stats.actes+' acte(s) · '+(p.stats.prixMoyenM2?Math.round(p.stats.prixMoyenM2).toLocaleString('fr-FR')+' €/m²':'€/m² non calculable');
+ const pt=pts[0];const color=p.segments.estimation.actesPrixM2?'#15803d':'#d97706';const label=document.createElement('span');label.textContent=p.title+' · '+p.segments.estimation.actesActifs+' acte(s) neuf potentiel · '+(p.segments.estimation.prixMoyenM2?Math.round(p.segments.estimation.prixMoyenM2).toLocaleString('fr-FR')+' €/m²':'€/m² non calculable');
  L.circleMarker([pt.lat!,pt.lon!],{radius:Math.min(16,6+Math.sqrt(pts.length)),color,fillColor:color,fillOpacity:.75,weight:2}).bindTooltip(label).on('click',()=>select(p.key)).addTo(layer);
  }
 }

@@ -7,8 +7,9 @@ export type Req = {adresse:string; rayon_m:number; date_debut:string; date_fin:s
 export type Act = {
  id:string; date:string; nature:string; montant:number|null; adresse:string; addressKey:string|null; commune:string; code_commune:string; parcelles:string[]; lots:string[]; nombreLots:number; type:string; surfaceBatie:number|null; surfaceCarrez:number|null; surfaceAuto:number|null; sourceAuto:string|null; typologieAuto:Typologie; lat:number|null; lon:number|null; distance:number|null;
  autoEligible:boolean; manualAllowed:boolean; alertes:string[];
+ unknownLocal?:boolean; addressKeys?:string[]; matchVefaIds?:string[]; matchMethod?:string; firstVefaDate?:string; lastVefaDate?:string; repeatedLot?:boolean;
 };
-export type Annotation = {programme?:string; exclude?:boolean; confirm?:boolean; surface?:number; source?:string; typologie?:Typologie};
+export type Annotation = {programme?:string; exclude?:boolean; confirm?:boolean; surface?:number; source?:string; typologie?:Typologie; venteNeuve?:'confirmee'|'revente'; venteSource?:string; dateLivraison?:string};
 export type Annotated = Act & {annotation:Annotation; surface:number|null; sourceSurface:string|null; typologie:Typologie; prixM2:number|null; statut:'retenue'|'a_verifier'|'hors_echantillon'|'exclue'};
 export type Result = {geocode:GeocodeResult; params:Req; acts:Act[]; departements:string[]; avertissements:string[]};
 export const VEFA = "Vente en l'état futur d'achèvement";
@@ -38,12 +39,13 @@ function lotInfo(r:RawDVFRow){
  }
  return out;
 }
-export function processVefaRows(rows:RawDVFRow[],req:Req,g:GeocodeResult):Act[]{
+export function processVefaRows(rows:RawDVFRow[],req:Req,g:GeocodeResult,nature=VEFA,select?:(r:RawDVFRow)=>boolean):Act[]{
+ const matchesNature=(v:unknown)=>nature===VEFA?isVefa(v):normalized(v)==='vente';
  const scoped=new Map<string,RawDVFRow[]>();
  for(const r of rows){
-   if(!isVefa(r.nature_mutation)||!r.id_mutation||r.date_mutation<req.date_debut||r.date_mutation>req.date_fin)continue;
+   if(!matchesNature(r.nature_mutation)||!r.id_mutation||r.date_mutation<req.date_debut||r.date_mutation>req.date_fin)continue;
    const la=num(r.latitude),lo=num(r.longitude);
-   if(req.scope==='commune'?!matchesCommune(r.code_commune,g.citycode):la===null||lo===null||distance(g.lat,g.lon,la,lo)>req.rayon_m)continue;
+   if(select ? !select(r) : (req.scope==='commune'?!matchesCommune(r.code_commune,g.citycode):la===null||lo===null||distance(g.lat,g.lon,la,lo)>req.rayon_m))continue;
    const k=keyOf(r);const a=scoped.get(k)||[];a.push(r);scoped.set(k,a);
  }
  const groups=new Map<string,RawDVFRow[]>();
@@ -65,7 +67,7 @@ export function processVefaRows(rows:RawDVFRow[],req:Req,g:GeocodeResult):Act[]{
    const nombreLots=Math.max(0,...all.map(r=>num(r.nombre_lots)||0),lotKeys.length);
    const duplication=raw.filter(r=>r.type_local==='Appartement'&&!r.identifiant_local).length>all.filter(r=>r.type_local==='Appartement'&&!r.identifiant_local).length;
    const alertes:string[]=[];
-   const conflict=all.some(r=>!isVefa(r.nature_mutation))||amounts.length!==1||dispositions.length>1;
+   const conflict=all.some(r=>!matchesNature(r.nature_mutation))||amounts.length!==1||dispositions.length>1;
    if(conflict)alertes.push('Mutation complexe : nature, disposition ou montant non univoque ; montant non ventilé.');
    if(other.length)alertes.push('Local non appartement présent : '+unique(other.map(r=>r.type_local)).join(', ')+'.');
    if(apts.length>1)alertes.push('Plusieurs appartements dans le même acte : prix unitaire non isolable.');
@@ -90,9 +92,74 @@ export function processVefaRows(rows:RawDVFRow[],req:Req,g:GeocodeResult):Act[]{
    const manualAllowed=!hardBlock;
    const la=num(first.latitude),lo=num(first.longitude);
    const addr=addressKey(first)?address(first):('Parcelle '+(parcelles[0]||'non identifiée')+(first.nom_commune?' · '+first.nom_commune:''));
-   result.push({id,date:first.date_mutation,nature:VEFA,montant: conflict?null:montant,adresse:addr||('Parcelle '+(parcelles[0]||'non identifiée')),addressKey:addressKey(first),commune:first.nom_commune,code_commune:first.code_commune,parcelles,lots:lotKeys,nombreLots,type:types.join(' + ')||'Non renseigné',surfaceBatie,surfaceCarrez,surfaceAuto,sourceAuto,typologieAuto:apts.length===1?typo(num(apts[0].nombre_pieces_principales)):'Inconnu',lat:la,lon:lo,distance:la===null||lo===null?null:distance(g.lat,g.lon,la,lo),autoEligible,manualAllowed,alertes});
+   result.push({id,date:first.date_mutation,nature,montant: conflict?null:montant,adresse:addr||('Parcelle '+(parcelles[0]||'non identifiée')),addressKey:addressKey(first),unknownLocal:local.some(r=>!clean(r.type_local)),addressKeys:unique(all.map(addressKey).filter((k):k is string=>!!k)),commune:first.nom_commune,code_commune:first.code_commune,parcelles,lots:lotKeys,nombreLots,type:types.join(' + ')||'Non renseigné',surfaceBatie,surfaceCarrez,surfaceAuto,sourceAuto,typologieAuto:apts.length===1?typo(num(apts[0].nombre_pieces_principales)):'Inconnu',lat:la,lon:lo,distance:la===null||lo===null?null:distance(g.lat,g.lon,la,lo),autoEligible,manualAllowed,alertes});
  }
  return result.sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
+}
+// Une vente classique est rapprochée d'une VEFA antérieure par adresse complète
+// ou, à défaut, parcelle. La nature Vente ne prouve ni la livraison ni une première vente.
+export function processSalesRows(rows:RawDVFRow[],req:Req,g:GeocodeResult,vefas:Act[]):Act[]{
+ const byAddress=new Map<string,Act[]>(),byParcel=new Map<string,Act[]>();
+ const add=(m:Map<string,Act[]>,key:string,a:Act)=>{const arr=m.get(key)||[];arr.push(a);m.set(key,arr);};
+ for(const a of vefas){
+   for(const k of (a.addressKeys||[a.addressKey]).filter((v):v is string=>!!v))add(byAddress,k,a);
+   for(const k of a.parcelles)add(byParcel,k,a);
+ }
+ const fromRow=(r:RawDVFRow)=>[...(byAddress.get(addressKey(r)||'')||[]),...(byParcel.get(r.id_parcelle)||[])].some(a=>a.date<r.date_mutation);
+ const sales=processVefaRows(rows,req,g,'Vente',fromRow);
+ const result:Act[]=[];
+ for(const a of sales){
+   // Les parkings seuls et les biens manifestement non résidentiels ne sont pas
+   // assimilés à du stock logement neuf. Les inconnus et ventes groupées restent à contrôler.
+   const types=a.type.split(' + ');
+   if(!types.includes('Appartement')&&!types.includes('Maison')&&!types.includes('Non renseigné')&&!a.unknownLocal)continue;
+   const addr=new Set((a.addressKeys||[a.addressKey]).flatMap(k=>k?byAddress.get(k)||[]:[]));
+   const parcel=new Set(a.parcelles.flatMap(k=>byParcel.get(k)||[]));
+   const possible=unique([...addr,...parcel]).filter(v=>v.date<a.date);
+   if(!possible.length)continue;
+   const score=(v:Act)=>(addr.has(v)?2:0)+(parcel.has(v)?1:0);
+   const max=Math.max(...possible.map(score));
+   const best=possible.filter(v=>score(v)===max).sort((x,y)=>x.date.localeCompare(y.date)||x.id.localeCompare(y.id));
+   const related=unique([...addr,...parcel]).filter(v=>score(v)===max);
+   const dates=related.map(v=>v.date).sort();
+   a.matchVefaIds=best.map(v=>v.id);
+   a.matchMethod=max===3?'Adresse et parcelle':max===2?'Adresse exacte':'Parcelle seulement';
+   a.firstVefaDate=dates[0];a.lastVefaDate=dates[dates.length-1];
+   a.alertes.push('Vente classique : première vente promoteur et date de livraison non établies par DVF.');
+   if(max===1)a.alertes.push('Rattachement cadastral uniquement : adresse/programme à valider.');
+   if(max===2)a.alertes.push('Même adresse, parcelle différente ou non renseignée : vérifier le programme.');
+   if(a.date<=a.lastVefaDate)a.alertes.push('Vente intervenue pendant la période des VEFA observées ; livraison à vérifier.');
+   result.push(a);
+ }
+ return result;
+}
+export function flagRepeatedLots(acts:Act[]){
+ const prior=new Map<string,string>();
+ for(const a of [...acts].sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id))){
+   const lots=a.lots.filter(k=>!!k.split('/')[0]);
+   if(!isVefa(a.nature)&&lots.some(k=>prior.has(k)&&prior.get(k)!<a.date)){
+     a.repeatedLot=true;
+     a.alertes.push('Lot cadastral déjà observé dans un acte antérieur (VEFA ou Vente) : revente ou annexe commune possible.');
+   }
+   for(const k of lots)if(!prior.has(k))prior.set(k,a.date);
+ }
+}
+export function commercialisation(t:Annotated){
+ if(isVefa(t.nature))return 'VEFA';
+ if(t.annotation.venteNeuve==='revente')return 'Revente confirmée';
+ if(t.annotation.dateLivraison&&t.date<t.annotation.dateLivraison)return 'Vente avant livraison connue';
+ if(t.annotation.venteNeuve==='confirmee'&&t.annotation.venteSource?.trim())return 'Vente neuf confirmée';
+ if(t.repeatedLot)return 'Revente possible';
+ return 'Vente à vérifier';
+}
+export const COMMERCIALISATIONS=['VEFA','Vente neuf confirmée','Vente à vérifier','Revente possible','Revente confirmée','Vente avant livraison connue'] as const;
+export function segments(rows:Annotated[]){
+ const vefa=rows.filter(t=>isVefa(t.nature));
+ const ventes=rows.filter(t=>!isVefa(t.nature));
+ const candidates=ventes.filter(t=>commercialisation(t)==='Vente à vérifier');
+ const confirmed=ventes.filter(t=>commercialisation(t)==='Vente neuf confirmée');
+ const other=ventes.filter(t=>!['Vente à vérifier','Vente neuf confirmée'].includes(commercialisation(t)));
+ return {vefa:summarize(vefa),ventes:summarize(ventes),candidates:summarize(candidates),confirmed:summarize(confirmed),other:summarize(other),neuf:summarize([...vefa,...confirmed]),estimation:summarize([...vefa,...confirmed,...candidates])};
 }
 export function annotate(act:Act,annotation:Annotation={}):Annotated{
  const manual=act.manualAllowed&&annotation.confirm===true&&typeof annotation.surface==='number'&&Number.isFinite(annotation.surface)&&annotation.surface>0&&annotation.surface<=10000&&!!annotation.source?.trim();
@@ -119,7 +186,7 @@ export function summarize(rows:Annotated[]){
  const prices=priced.map(t=>t.prixM2!);
  const surface=priced.reduce((s,t)=>s+t.surface!,0);
  const total=priced.reduce((s,t)=>s+t.montant!,0);
- return {actes:rows.length,actesActifs:active.length,actesMontant:amounts.length,actesPrixM2:priced.length,actesManuels:priced.filter(t=>t.sourceSurface?.startsWith('Manuel')).length,
+ return {actes:rows.length,actesActifs:active.length,lotsDistincts:new Set(active.flatMap(t=>t.lots).filter(k=>!!k.split('/')[0])).size,actesMontant:amounts.length,actesPrixM2:priced.length,actesManuels:priced.filter(t=>t.sourceSurface?.startsWith('Manuel')).length,
  montantMoyenActe:mean(amounts),montantMedianActe:median(amounts),montantTotalActe:amounts.length?amounts.reduce((a,b)=>a+b,0):null,
  prixMoyenActeLogement:mean(priced.map(t=>t.montant!)),prixMoyenM2:mean(prices),prixMedianM2:median(prices),prixPondereM2:surface?total/surface:null,
  surfaceMoyenne:mean(priced.map(t=>t.surface!)),minM2:prices.length?Math.min(...prices):null,maxM2:prices.length?Math.max(...prices):null,
@@ -127,12 +194,24 @@ export function summarize(rows:Annotated[]){
 }
 export function programGroups(rows:Annotated[],mode:Grouping){
  const map=new Map<string,Annotated[]>();
- for(const t of rows){const key=groupKey(t,mode);const arr=map.get(key)||[];arr.push(t);map.set(key,arr);}
+ const anchors=new Map(rows.filter(t=>isVefa(t.nature)).map(t=>[t.id,t]));
+ const addressesByParcel=new Map<string,Set<string>>();
+ for(const t of anchors.values())if(t.addressKey&&t.parcelles.length===1){const set=addressesByParcel.get(t.parcelles[0])||new Set<string>();set.add(t.addressKey);addressesByParcel.set(t.parcelles[0],set);}
+ const anchorKey=(t:Annotated)=>{
+   const keys=t.parcelles.length===1?addressesByParcel.get(t.parcelles[0]):undefined;
+   if(mode==='adresse'&&!t.annotation.programme&&!t.addressKey&&keys?.size===1)return 'A:'+Array.from(keys)[0];
+   return groupKey(t,mode);
+ };
+ for(const t of rows){
+   const matched=(t.matchVefaIds||[]).map(id=>anchors.get(id)).filter((a):a is Annotated=>!!a);
+   const key=t.annotation.programme||isVefa(t.nature)||!matched.length?anchorKey(t):anchorKey(matched[0]);
+   const arr=map.get(key)||[];arr.push(t);map.set(key,arr);
+ }
  return [...map.entries()].map(([key,acts])=>{
    const addresses=unique(acts.map(t=>t.adresse)).sort();
    const parcelles=unique(acts.flatMap(t=>t.parcelles)).sort();
-   const title=acts[0].annotation.programme?.trim()||(key.startsWith('P:')?(addresses.find(x=>!x.startsWith('Parcelle '))||'Parcelle '+parcelles[0]):addresses[0]||key);
-   return {key,title,addresses,parcelles,acts,stats:summarize(acts)};
+   const title=acts[0].annotation.programme?.trim()||(addresses.find(x=>!x.startsWith('Parcelle '))||addresses[0]||key);
+   return {key,title,addresses,parcelles,acts,stats:summarize(acts),segments:segments(acts)};
  }).sort((a,b)=>b.stats.actes-a.stats.actes||a.title.localeCompare(b.title));
 }
 export type Program=ReturnType<typeof programGroups>[number];
