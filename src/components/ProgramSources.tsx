@@ -1,6 +1,7 @@
 'use client';
 import {useState} from 'react';
-import {askingComparison,cleanInfo,parseOffers,registryLabel,safeUrl,type RegistryMatch,type ProgramInfo,type WebCandidate} from '@/lib/programs';
+import {askingComparison,cleanInfo,parseOffers,registryLabel,safeUrl,targetForProgram,type RegistryMatch,type ProgramInfo,type WebCandidate} from '@/lib/programs';
+import {identification,reconcileResults} from '@/lib/reconcile';
 import {marketMetrics} from '@/lib/market';
 import type {Program} from '@/lib/vefa';
 const input='w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white';
@@ -14,15 +15,17 @@ export default function ProgramSources({group,matches,info,webAvailable,save}:{g
  const [offers,setOffers]=useState(''),[offersError,setOffersError]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
  const patch=(p:Partial<ProgramInfo>)=>{setDraft(v=>({...v,...p}));setSaved(false);};
+ const candidate=identification(draft,matches,group.title);
  const compare=askingComparison(cleanInfo(draft),marketMetrics(group, draft).price);
  async function lookup(scope:'seloger'|'web'){
    setBusy(true);setError('');setResults([]);
-   try{const r=await fetch('/api/program-search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address,scope,code})});const d=await r.json();if(!r.ok)throw Error(d.error);setResults(d.results||[]);}
+   try{const r=await fetch('/api/program-search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address,scope,code})});const d=await r.json();if(!r.ok)throw Error(d.error);setResults(d.results||[]);if(!draft.verified){const research=reconcileResults(d.results||[],targetForProgram(group).addressKeys,[...new Set(group.acts.map(t=>t.commune))],matches.map(m=>m.name).filter(Boolean));patch({research});}}
    catch(e){setError(e instanceof Error?e.message:'Recherche impossible');}finally{setBusy(false);}
  }
  function query(scope:'seloger'|'web'){return 'https://www.google.com/search?q='+encodeURIComponent((scope==='seloger'?'site:selogerneuf.com ':'')+'programme immobilier neuf '+address);}
  return <div className="rounded-xl border bg-slate-50 p-4 space-y-4">
   <div><h3 className="font-semibold text-lg">Programme · calendrier et commercialisation</h3><p className="text-sm text-slate-600">Candidats issus du registre des copropriétés (RNIC). Plusieurs copropriétés peuvent partager une parcelle : ne pas leur attribuer les actes sans vérification.</p></div>
+  <div className="border rounded-lg bg-white p-3 text-sm space-y-2"><p className="font-semibold">Proposition de rapprochement</p><p>{candidate.name} · {candidate.housing??'—'} logements / lots d'habitation</p><p className="text-xs text-amber-700">{candidate.status}. Vérifier le périmètre et distinguer le total de l'opération du nombre réellement commercialisé.</p>{candidate.source&&!info?.verified&&<button type="button" className={button} onClick={()=>patch({name:candidate.name,housing:candidate.housing??undefined,source:candidate.source,verified:false})}>Reprendre nom et volume pour validation</button>}{draft.research?.evidence.map((e,i)=><div key={i} className="text-xs border-t pt-2"><a className="underline text-teal-800" href={e.url} target="_blank" rel="noreferrer">{e.name||'Source web'} · {e.housing??'—'} logements</a><p>{e.excerpt}</p>{e.name&&e.housing!==null&&<button type="button" className={button+' mt-1'} onClick={()=>patch({name:e.name,housing:e.housing??undefined,source:e.url,verified:false})}>Retenir cette source</button>}</div>)}</div>
   <div className="text-sm font-semibold text-slate-700">{registryLabel(matches)}</div>
   {matches.length>0&&<div className="grid gap-2 sm:grid-cols-2">{matches.map(m=><div key={m.id} className="border rounded-lg bg-white p-3 text-sm space-y-1">
     <p className="font-semibold">{m.name||'(Nom non renseigné)'}</p>
@@ -30,7 +33,7 @@ export default function ProgramSources({group,matches,info,webAvailable,save}:{g
     <p>{m.housing??'—'} lots d'habitation · {m.construction||'Construction non renseignée'}</p>
     <p className="text-xs text-slate-500">{m.id} · {m.reason} · Immatriculation {m.registered||'—'}</p>
     <a className="underline text-teal-800 text-xs" href={m.source} target="_blank" rel="noreferrer">Source RNIC</a>
-    {m.name&&<button type="button" className={button+' mt-2'} onClick={()=>patch({name:m.name,source:m.source,verified:false})}>Proposer ce nom</button>}
+    {m.name&&<button type="button" className={button+' mt-2'} onClick={()=>patch({name:m.name,housing:m.housing??undefined,source:m.source,verified:false})}>Proposer nom et volume RNIC</button>}
   </div>)}</div>}
   <div className="space-y-2"><label className="text-sm block">Adresse pour la recherche<select className={input+' mt-1'} value={address} onChange={e=>setAddress(e.target.value)}>{Array.from(new Set([address,...group.addresses.filter(a=>!a.startsWith('Parcelle '))])).map(a=><option key={a}>{a}</option>)}</select></label>
    <div className="flex flex-wrap gap-2"><a className={button} href={query('seloger')} target="_blank" rel="noreferrer">SeLoger Neuf</a><a className={button} href={query('web')} target="_blank" rel="noreferrer">Sites promoteurs / web</a></div>
@@ -43,7 +46,7 @@ export default function ProgramSources({group,matches,info,webAvailable,save}:{g
     <label className="text-sm">Nom commercial (à vérifier)<input className={input+' mt-1'} value={draft.name||''} onChange={e=>patch({name:e.target.value,verified:false})}/></label>
     <label className="text-sm">Promoteur<input className={input+' mt-1'} value={draft.developer||''} onChange={e=>patch({developer:e.target.value})}/></label>
     <label className="text-sm">Livraison annoncée ou documentée<input className={input+' mt-1'} placeholder="T4 2026" value={draft.delivery||''} onChange={e=>patch({delivery:e.target.value})}/></label>
-    <label className="text-sm">Total logements commercialisés (même périmètre)<input className={input+' mt-1'} type="number" min="1" step="1" value={draft.housing??''} onChange={e=>patch({housing:e.target.value?+e.target.value:undefined})}/></label>
+    <label className="text-sm">Total logements commercialisés (même périmètre)<input className={input+' mt-1'} type="number" min="1" step="1" value={draft.housing??''} onChange={e=>patch({housing:e.target.value?+e.target.value:undefined,verified:false})}/></label>
     <label className="text-sm sm:col-span-2">Lien source du programme<input className={input+' mt-1'} type="url" value={draft.source||''} onChange={e=>patch({source:e.target.value,verified:false})}/></label>
     <label className="text-sm">Date de lancement commercial documentée<input className={input+' mt-1'} type="date" value={draft.launch||''} onChange={e=>patch({launch:e.target.value})}/></label>
     <label className="text-sm">Stock restant documenté (logements)<input className={input+' mt-1'} type="number" min="0" step="1" value={draft.stockRemaining??''} onChange={e=>patch({stockRemaining:e.target.value?+e.target.value:undefined})}/></label>

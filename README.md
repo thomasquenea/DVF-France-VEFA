@@ -1,4 +1,4 @@
-# DVF France V6 — étude de marché du neuf
+# DVF France V7 — étude de marché du neuf
 
 ## Installation et mise à jour
 Décompresser l'archive dans un dossier. Pour mettre à jour le projet GitHub existant,
@@ -74,3 +74,10 @@ Le stock réel nécessite une source commerciale datée, et le taux exact un tot
   L'onglet « Rapprochements RNIC » contient toutes les propositions, le nombre de
   lots d'habitation par copropriété et la source. Le registre ne fournit pas
   nécessairement le nom commercial, le promoteur ni la date exacte de livraison.
+
+## V7 — recoupement nom commercial et nombre de logements
+
+- Le RNIC est interrogé automatiquement après l'analyse DVF. Seul un candidat unique avec adresse + parcelle concordantes peut proposer un nom et un nombre de lots d'habitation. Plusieurs copropriétés ne sont jamais additionnées automatiquement.
+- Pour rechercher des noms commerciaux et des volumes issus de SeLoger Neuf et des sites web indexés (promoteurs, brochures, etc.), configurer les deux variables Brave Search décrites ci-dessus. Après l'analyse, entrer le code d'accès et cliquer sur **Recouper les programmes**. Chaque lot traite au maximum 25 groupes, avec jusqu'à 50 requêtes Brave, facturées selon le plan. Relancer pour continuer. Les recherches sont réalisées sur une adresse représentative de chaque groupe ; les résultats publics doivent mentionner l'adresse et la commune et un total explicite de logements. L'outil ne récupère pas l'intégralité des catalogues, ne contourne pas les protections d'accès et ne garantit pas de retrouver chaque programme ancien.
+- Les extraits concordants (deux domaines web ou nombre RNIC concordant) sont des propositions, non des certifications. En cas d'écart ou de périmètre ambigu, vérifier les sources. Cliquer sur le programme, reprendre le couple nom / volume, vérifier le périmètre commercial, cocher la validation puis enregistrer. Un nombre de logements d'une opération mixte ou de copropriété ne constitue pas forcément le programme commercialisé en accession.
+- Les trois onglets Excel sont conservés. Les nombres proposés apparaissent en orange dans Programmes, avec le statut de rapprochement ; les sources sont détaillées dans Sources et méthode. Seuls les totaux validés servent au calcul du stock théorique et du taux acté.

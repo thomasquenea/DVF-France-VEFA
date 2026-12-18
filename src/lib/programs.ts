@@ -1,9 +1,10 @@
+import type {Research} from './reconcile';
 import type {Program} from './vefa';
 export const RNIC_URL='https://www.data.gouv.fr/datasets/registre-national-dimmatriculation-des-coproprietes/';
 export type RegistryEntry={id:string;name:string;commune:string;address:string;addressKeys:string[];parcels:string[];housing:number|null;construction:string;registered:string;updated:string;source:string};
 export type MatchTarget={communes:string[];addressKeys:string[];parcels:string[]};
 export type RegistryMatch=RegistryEntry & {score:number;reason:string};
-export type ProgramInfo={name?:string;developer?:string;delivery?:string;launch?:string;housing?:number;stockRemaining?:number;stockAsOf?:string;stockSource?:string;soldBeforeDelivery?:number;beforeSource?:string;askingM2?:number;askingCount?:number;observed?:string;source?:string;priceSource?:string;verified?:boolean};
+export type ProgramInfo={research?:Research;name?:string;developer?:string;delivery?:string;launch?:string;housing?:number;stockRemaining?:number;stockAsOf?:string;stockSource?:string;soldBeforeDelivery?:number;beforeSource?:string;askingM2?:number;askingCount?:number;observed?:string;source?:string;priceSource?:string;verified?:boolean};
 export type WebCandidate={title:string;url:string;description:string};
 const normalize=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/œ/g,'oe').replace(/[’']/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
 const abbrev:Record<string,string>={r:'rue',av:'avenue',ave:'avenue',bd:'boulevard',bld:'boulevard',all:'allee',pl:'place',rte:'route',imp:'impasse',gal:'general',gen:'general',sgt:'sergent',st:'saint',ste:'sainte',sq:'square',che:'chemin',ch:'chemin'};
@@ -54,7 +55,10 @@ export function cleanInfo(input:unknown):ProgramInfo{
  const count=(x:unknown)=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0?x:undefined;
  const iso=(x:unknown)=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x?x:'';
  const date=typeof v.observed==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v.observed)?v.observed:'';
- return {name:text(v.name),developer:text(v.developer),delivery:text(v.delivery),launch:iso(v.launch),housing:count(v.housing)||undefined,stockRemaining:count(v.stockRemaining),stockAsOf:iso(v.stockAsOf),stockSource:safeUrl(v.stockSource),soldBeforeDelivery:count(v.soldBeforeDelivery),beforeSource:safeUrl(v.beforeSource),askingM2:positive(v.askingM2),askingCount:positive(v.askingCount),observed:date,source:safeUrl(v.source),priceSource:safeUrl(v.priceSource),verified:v.verified===true&&!!text(v.name)&&!!safeUrl(v.source)};
+ const raw=v.research as Partial<Research>|undefined;
+ const evidence=Array.isArray(raw?.evidence)?raw!.evidence.slice(0,24).filter(e=>e&&safeUrl(e.url)).map(e=>({name:text(e.name),housing:count(e.housing)||null,url:safeUrl(e.url),excerpt:text(e.excerpt),addressMatched:e.addressMatched===true})): [];
+ const research=raw&&typeof raw==='object'?{name:text(raw.name),housing:count(raw.housing)||null,status:text(raw.status),evidence}:undefined;
+ return {research,name:text(v.name),developer:text(v.developer),delivery:text(v.delivery),launch:iso(v.launch),housing:count(v.housing)||undefined,stockRemaining:count(v.stockRemaining),stockAsOf:iso(v.stockAsOf),stockSource:safeUrl(v.stockSource),soldBeforeDelivery:count(v.soldBeforeDelivery),beforeSource:safeUrl(v.beforeSource),askingM2:positive(v.askingM2),askingCount:positive(v.askingCount),observed:date,source:safeUrl(v.source),priceSource:safeUrl(v.priceSource),verified:v.verified===true&&!!text(v.name)&&!!safeUrl(v.source)};
 }
 export function askingComparison(info:ProgramInfo|undefined,actPrice:number|null){
  const valid=!!info?.askingM2&&!!info.askingCount&&!!info.observed&&!!info.priceSource;
