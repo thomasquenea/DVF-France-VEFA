@@ -2,7 +2,9 @@ const assert=require('node:assert/strict');
 const fs=require('fs');
 const {processVefaRows,processSalesRows,flagRepeatedLots,commercialisation,segments,annotate,programGroups,summarize,VEFA}=require('../.test-build/vefa.js');
 const {generateExcel}=require('../.test-build/excel.js');
+const {marketMetrics}=require('../.test-build/market.js');
 const ExcelJS=require('exceljs');
+const {matchRegistry,registryAddressKey,normalizeKey,registryLabel,verifiedName,askingComparison,parseOffers}=require('../.test-build/programs.js');
 const req={adresse:'Paris',rayon_m:2000,date_debut:'2024-01-01',date_fin:'2026-06-30',scope:'commune',detecter_limitrophes:false,departements_supplementaires:[]};
 const g={lat:48.86,lon:2.34,citycode:'75056',city:'Paris',label:'Paris',departement:'75',score:1,postcode:'75000'};
 const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposition:'1',nature_mutation:VEFA,valeur_fonciere:'400000',adresse_numero:'10',adresse_suffixe:'',adresse_nom_voie:'RUE TEST',code_postal:'75001',code_commune:'75101',nom_commune:'Paris 1',code_departement:'75',id_parcelle:'75101000AB0001',type_local:'Appartement',surface_reelle_bati:'50',nombre_pieces_principales:'2',nombre_lots:'1',lot1_numero:'1',latitude:'48.86',longitude:'2.34',...o});
@@ -31,9 +33,9 @@ const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposit
  const result={geocode:g,params:req,acts,departements:['75'],avertissements:[]};
  const buf=await generateExcel(result,annotations,'parcelle');
  const wb=new ExcelJS.Workbook();await wb.xlsx.load(buf);
- assert.equal(wb.getWorksheet('Actes VEFA').rowCount,acts.length+1);
- assert.equal(wb.getWorksheet('Logements retenus').rowCount,5);
- assert.ok(wb.getWorksheet('Synthèse programmes'));assert.ok(wb.getWorksheet('Par programme et année'));
+ assert.equal(wb.getWorksheet('Transactions').rowCount,acts.length+5);
+ assert.deepEqual(wb.worksheets.map(s=>s.name),['Programmes','Transactions','Sources et méthode']);
+ assert.ok(wb.getWorksheet('Programmes').getRow(5).values.includes('Prix moyen acté €/m²'));
  const va=processVefaRows([row('anchor',{date_mutation:'2024-06-01',lot1_numero:'10'}),row('anchor2',{date_mutation:'2026-03-01',lot1_numero:'15'})],req,g);
  const salesRaw=[
    row('new',{nature_mutation:'Vente',date_mutation:'2025-01-03',lot1_numero:'11',id_parcelle:'75101000AB0009'}),
@@ -45,7 +47,7 @@ const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposit
    row('parcel',{nature_mutation:'Vente',date_mutation:'2026-05-04',adresse_numero:'',adresse_nom_voie:'',lot1_numero:'14'}),
  ];
  const linked=processSalesRows(salesRaw,req,g,va);
- assert.equal(linked.length,4);
+ assert.equal(linked.length,5);
  const combined=[...va,...linked];flagRepeatedLots(combined);
  const linkedRows=combined.map(a=>annotate(a));
  const ln=id=>linkedRows.find(a=>a.id.endsWith(':'+id));
@@ -54,6 +56,7 @@ const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposit
  assert.equal(ln('parcel').matchMethod,'Parcelle seulement');
  assert.equal(commercialisation(ln('repeat')),'Revente possible');
  assert.equal(commercialisation(ln('repeat2')),'Revente possible');
+ assert.equal(commercialisation(ln('parking')),'Vente hors logement');
  assert.equal(commercialisation(ln('new')),'Vente à vérifier');
  assert.equal(commercialisation(annotate(ln('new'),{dateLivraison:'2025-03-01'})),'Vente avant livraison connue');
  assert.equal(commercialisation(annotate(ln('new'),{venteNeuve:'confirmee',venteSource:'Acte vendeur promoteur'})),'Vente neuf confirmée');
@@ -61,10 +64,55 @@ const row=(id,o={})=>({id_mutation:id,date_mutation:'2026-01-10',numero_disposit
  assert.equal(programGroups(linkedRows,'adresse').length,1);
  assert.equal(programGroups(linkedRows,'parcelle').length,1);
  const wb2=new ExcelJS.Workbook();await wb2.xlsx.load(await generateExcel({...result,acts:combined},{},'adresse'));
- assert.equal(wb2.getWorksheet('Tous les actes').rowCount,7);
- assert.equal(wb2.getWorksheet('Ventes classiques').rowCount,5);
- assert.equal(wb2.getWorksheet('Actes VEFA').rowCount,3);
+ assert.equal(wb2.getWorksheet('Transactions').rowCount,12);
+ // Programme livré : les VEFA historiques restent des références, et les actes
+ // classiques de la période sont tous visibles. Le prix symbolique reste hors moyenne.
+ const historic=processVefaRows([row('hist',{date_mutation:'2023-08-10',valeur_fonciere:'800000'})],{...req,date_debut:'2021-01-01'},g).map(a=>({...a,referenceOnly:true}));
+ const inPeriod=processVefaRows([row('symbol',{date_mutation:'2026-03-02',valeur_fonciere:'1'})],req,g);
+ const linkedHistoric=processSalesRows([row('sale24',{nature_mutation:'Vente',date_mutation:'2024-07-12',lot1_numero:'88'}),row('sale1',{nature_mutation:'Vente',date_mutation:'2025-01-01',valeur_fonciere:'1',lot1_numero:'99'})],req,g,[...historic,...inPeriod]);
+ assert.equal(linkedHistoric.length,2);
+ const hr=[...historic,...inPeriod,...linkedHistoric].map(a=>annotate(a));
+ const sg=segments(hr);
+ assert.equal(sg.vefa.actes,1);
+ assert.equal(sg.vefa.prixMoyenM2,null);
+ assert.equal(sg.estimation.actes,1);
+ assert.equal(sg.ventes.actes,2);
+ assert.equal(sg.ventes.montantMoyenActe,400000);
+ assert.equal(programGroups(hr,'parcelle')[0].historicalCount,1);
+ const wh=new ExcelJS.Workbook();await wh.xlsx.load(await generateExcel({...result,acts:[...historic,...inPeriod,...linkedHistoric]},{},'parcelle'));
+ assert.equal(wh.getWorksheet('Transactions').rowCount,9);
+ assert.ok(wh.getWorksheet('Programmes').rowCount>=6);
+ const fallback=processVefaRows([row('geo-known'),row('geo-missing',{latitude:'',longitude:'',lot1_numero:'5'})],{...req,scope:'rayon'},g);
+ assert.equal(fallback.length,2);
+ assert.ok(fallback.find(a=>a.id.endsWith('geo-missing')).alertes.some(s=>s.includes('Position reprise')));
+ console.log('Tests historique, actes symboliques, ventes hors logement et géocodage parcellaire OK.');
  console.log('Tests ventes classiques OK : adresse, parcelle, dates, lots répétés, prix séparés, Excel.');
+ const target={communes:['75101'],addressKeys:['75101|10||rue test'],parcels:['75101000AB0001']};
+ const registry=[{id:'A1',name:'Résidence A',commune:'75101',address:'10 r Test 75001 Paris',addressKeys:[registryAddressKey('75101','10 r Test 75001 Paris')],parcels:['75101-000-AB-0001'],housing:20,construction:'2022',registered:'2022-10-01',updated:'2026-01-01',source:'https://data.gouv.fr/'},
+ {id:'A2',name:'Résidence B',commune:'75101',address:'10 rue Test',addressKeys:[registryAddressKey('75101','10 rue Test')],parcels:['75101000AB0001'],housing:30,construction:'2022',registered:'2022-10-01',updated:'2026-01-01',source:'https://data.gouv.fr/'},
+ {id:'A3',name:'Autre',commune:'75101',address:'11 rue Test',addressKeys:[registryAddressKey('75101','11 rue Test')],parcels:['75101000AB9999'],housing:10,construction:'2022',registered:'',updated:'',source:'https://data.gouv.fr/'}];
+ const matched=matchRegistry(target,registry);
+ assert.equal(matched.length,2);assert.equal(matched[0].score,3);
+ assert.equal(registryLabel(matched),'Plusieurs copropriétés possibles (2)');
+ assert.equal(verifiedName(undefined,matched,'Groupe DVF'),'Groupe DVF');
+ assert.equal(verifiedName(undefined,matched.slice(0,1),'Groupe DVF'),'Résidence A');
+ const pi={name:'Programme test',developer:'Promoteur test',verified:true,source:'https://example.com/',askingM2:10000,askingCount:2,observed:'2026-12-18',priceSource:'https://example.com/prix'};
+ assert.equal(askingComparison({...pi,verified:false},8000).delta,null);
+ assert.equal(askingComparison(pi,8000).delta,25);
+ assert.equal(parseOffers('450000;45\n600000;60').askingM2,10000);
+ const w5=new ExcelJS.Workbook();await w5.xlsx.load(await generateExcel(result,annotations,'parcelle',{'P:75101000AB0001':pi},registry,[],'2026-12-18'));
+ assert.ok(w5.getWorksheet('Sources et méthode').rowCount>=15);
+ assert.ok(w5.getWorksheet('Programmes').getRow(5).values.includes('Prix affiché documenté'));
+ const mg=programGroups(va.map(a=>annotate(a,{dateLivraison:'2026-06-01'})),'parcelle')[0];
+ const noTotal=marketMetrics(mg);assert.equal(noTotal.stock,null);assert.equal(noTotal.rate,null);
+ const estimate=marketMetrics(mg,{...pi,housing:20});assert.equal(estimate.stock,18);assert.equal(estimate.rate,0.1);assert.equal(estimate.stockKnown,false);
+ const verified=marketMetrics(mg,{...pi,housing:20,stockRemaining:0,stockAsOf:'2026-12-18',stockSource:'https://example.com/stock',soldBeforeDelivery:16,beforeSource:'https://example.com/sales',launch:'2023-01-01'});
+ assert.equal(verified.stock,0);assert.equal(verified.rate,0.8);assert.equal(verified.stockKnown,true);assert.equal(verified.beforeKnown,true);assert.equal(verified.launch,'2023-01-01');
+ assert.equal(verified.last,'2026-03-01');
+ const w6=new ExcelJS.Workbook();await w6.xlsx.load(await generateExcel({...result,acts:va},Object.fromEntries(va.map(a=>[a.id,{dateLivraison:'2026-06-01'}])),'parcelle',{[mg.key]:{...pi,housing:20,stockRemaining:0,stockAsOf:'2026-12-18',stockSource:'https://example.com/stock',soldBeforeDelivery:16,beforeSource:'https://example.com/sales'}}));
+ assert.equal(w6.getWorksheet('Programmes').getCell('F6').value,0);assert.equal(w6.getWorksheet('Programmes').getCell('H6').value,0.8);assert.equal(w6.getWorksheet('Programmes').getCell('H6').numFmt,'0.0%');assert.ok(w6.getWorksheet('Programmes').getCell('L6').value instanceof Date);
+ console.log('Tests V6 : 3 onglets, stock documenté zéro, taux, qualité, dates Excel OK.');
+ console.log('Tests V5 : normalisation RNIC, ambiguïtés, prix affichés, Excel OK.');
  if(process.env.DVF_REAL_CSV){
    const Papa=require('papaparse');
    const {data}=Papa.parse(fs.readFileSync(process.env.DVF_REAL_CSV,'utf8'),{header:true,skipEmptyLines:'greedy'});
